@@ -12,6 +12,7 @@ import streamlit as st
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from predictor import pl, render_predictor
 
 load_dotenv()
 
@@ -1253,13 +1254,17 @@ if df is not None:
     if view.empty:
         st.warning(t("no_rows"))
 
-    render_kpis(view, df, numeric_cols, date_cols, file_key)
-    st.divider()
-    render_chart_builder(base, numeric_cols, category_cols, date_cols, domain["colors"], file_key)
-    st.divider()
-    render_tables(view, numeric_cols, file_name)
-    st.divider()
-    render_recommendations(df, numeric_cols, category_cols, date_cols, domain)
+    tab_dashboard, tab_predict = st.tabs([pl("tab_dashboard"), pl("tab_predict")])
+    with tab_dashboard:
+        render_kpis(view, df, numeric_cols, date_cols, file_key)
+        st.divider()
+        render_chart_builder(base, numeric_cols, category_cols, date_cols, domain["colors"], file_key)
+        st.divider()
+        render_tables(view, numeric_cols, file_name)
+        st.divider()
+        render_recommendations(df, numeric_cols, category_cols, date_cols, domain)
+    with tab_predict:
+        render_predictor(base, file_key, explain_fn=stream_gemini)
 elif uploaded_file is None:
     st.info(t("awaiting"))
 
