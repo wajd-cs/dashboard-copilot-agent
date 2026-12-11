@@ -1,11 +1,12 @@
 """Predictive model tab for Dashboard Co-pilot Agent.
 
-The user uploads any file, picks the column to predict, and the app:
-splits the data 75/25, builds a baseline, trains two simple models,
-compares them on the test set only, explains the most important features,
-warns about data leakage, and lets the user try a prediction.
+A guided, five-step flow that works on any uploaded file:
+1. the question (target), 2. the features, 3. training,
+4. the result in plain language, 5. using the model.
+Baseline + Decision Tree + Logistic/Linear Regression, scored on a 25% test set.
 """
 
+import html
 import re
 
 import pandas as pd
@@ -22,54 +23,82 @@ from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor, export_t
 
 MAX_CLASSES = 10          # more classes than this is not a simple classification
 MAX_TEXT_LEVELS = 50      # text columns with more values than this are skipped
-LEAK_CORR_NUMBER = 0.9    # flag features this correlated with a numeric target
-LEAK_CORR_CLASS = 0.75    # same check for a yes/no target
+LEAK_CORR = 0.9           # a feature this correlated with a numeric target may be leakage
 TOO_GOOD = 0.98           # a test score above this is suspicious
+COLORS = ["#2563EB", "#8B5CF6", "#38BDF8"]
 
 LABELS = {
     "ar": {
-        "tab_dashboard": "📊 لوحة التحليل",
-        "tab_predict": "🔮 النموذج التنبؤي",
+        "tab_dashboard": "لوحة التحليل",
+        "tab_predict": "النموذج التنبؤي",
         "header": "النموذج التنبؤي",
-        "intro": "اختر العمود اللي تبي تتنبأ فيه، والمنصة تبني خط أساس ونموذجين وتقارنهم على بيانات ما شافوها.",
-        "rows_note": "يعمل على البيانات بعد الفلاتر: {rows} صف.",
-        "target": "🎯 وش تبي تتنبأ فيه؟ (الهدف)",
+        "intro": "ابنِ نموذج يتنبأ من بياناتك في خمس خطوات، بدون كود. يعمل على البيانات بعد الفلاتر: {rows} صف.",
+        "steps": ["السؤال", "الخصائص", "التدريب", "النتيجة", "الاستخدام"],
+        "step": "الخطوة",
+        "s1": "وش تبي تتنبأ فيه؟",
+        "target": "عمود الهدف",
+        "pick": "اختر عمود",
         "mode": "نوع السؤال",
+        "mode_thr": "نعم أو لا (تصنيف)",
         "mode_reg": "رقم (انحدار)",
-        "mode_thr": "نعم أو لا: هل القيمة تتجاوز حد معين؟ (تصنيف)",
         "threshold": "الحد",
-        "thr_note": "الهدف = 1 إذا {col} ≥ {thr}، وإلا 0",
-        "features": "📥 الخصائص (X)",
-        "features_help": "اختر أعمدة تكون معروفة قبل وقوع النتيجة.",
-        "as_cat": "أعمدة رقمية أعاملها كفئات (مثل الساعة أو الشهر)",
-        "leak_note": "⚠️ تنبيه تسرب: لا تختار أعمدة تنقاس في نفس وقت النتيجة أو بعدها.",
-        "skipped": "استبعدت تلقائياً: {cols}",
-        "need_features": "اختر خاصية واحدة على الأقل.",
-        "too_many_classes": "عمود الهدف فيه {n} فئة، وهذا كثير لنموذج بسيط. اختر عمود آخر أو حوّله لنعم/لا.",
+        "q_thr": "سؤالك: هل سيكون <b>{col}</b> أكبر من أو يساوي <b>{thr}</b>؟",
+        "q_cls": "سؤالك: وش ستكون قيمة <b>{col}</b>؟",
+        "q_reg": "سؤالك: كم ستكون قيمة <b>{col}</b>؟",
+        "yes": "نعم",
+        "no": "لا",
+        "too_many_classes": "عمود الهدف فيه {n} فئة، وهذا كثير لنموذج بسيط. اختر عمود ثاني.",
         "one_class": "عمود الهدف فيه قيمة وحدة بس، فما فيه شيء نتنبأ فيه.",
+        "s2": "وش المعلومات اللي يعتمد عليها؟",
+        "s2_help": "اختر أعمدة تكون معروفة قبل وقوع النتيجة.",
+        "col_pick": "اختيار",
+        "col_name": "العمود",
+        "col_status": "الحالة",
+        "col_reason": "السبب",
+        "ok": "مناسب",
+        "ok_reason": "ما فيه مؤشر تسرب",
+        "leak": "احتمال تسرب",
+        "leak_reason": "مرتبط بالهدف بقوة ({c})",
+        "skipped": "مستبعد تلقائياً: {cols}",
+        "why_date": "تاريخ",
+        "why_id": "معرّف",
+        "why_text": "قيم نصية كثيرة",
+        "why_const": "قيمة وحدة",
+        "as_cat": "أعمدة رقمية أعاملها كفئات (مثل الساعة أو الشهر)",
+        "s3": "درّب النموذج",
+        "train": "درّب النموذج",
+        "train_note": "يقسم البيانات 75% تدريب و 25% اختبار، ويبني خط أساس ونموذجين.",
+        "need_features": "اختر عمود واحد على الأقل من الجدول.",
+        "changed": "غيّرت الإعدادات، اضغط درّب النموذج مرة ثانية.",
         "too_few": "البيانات قليلة جداً للتقسيم (أقل من 20 صف).",
-        "task_cls": "نوع المهمة: **تصنيف**",
-        "task_reg": "نوع المهمة: **انحدار**",
-        "split": "التدريب: {train} صف (75%) · الاختبار: {test} صف (25%)",
-        "balance": "توزيع الهدف",
-        "results": "📋 مقارنة النماذج على بيانات الاختبار",
-        "best": "🏆 أفضل نموذج: **{model}**",
-        "beats": "يتجاوز خط الأساس ({base}) بـ {diff} نقطة.",
-        "no_beat": "⚠️ ما تجاوز أي نموذج خط الأساس بوضوح، فالخصائص المختارة ما تفسر الهدف.",
-        "too_good": "⚠️ النتيجة أجمل من اللازم ({score}). غالباً فيه تسرب بيانات، راجع الخصائص.",
-        "corr_warn": "⚠️ هذي الأعمدة مرتبطة بالهدف بقوة ({cols})، تأكد إنها معروفة قبل النتيجة.",
-        "importance": "🔍 أهم الخصائص (من شجرة القرار)",
-        "cm": "🧩 أين يخطئ النموذج؟ (Confusion Matrix)",
+        "split": "التدريب: {train} صف · الاختبار: {test} صف",
+        "s4": "النتيجة",
+        "sent_cls": "أفضل نموذج هو <em>{model}</em>: يصيب <em>{acc}</em> من المرات، مقابل <em>{base}</em> بالتخمين.",
+        "sent_reg": "أفضل نموذج هو <em>{model}</em>: متوسط خطئه <em>{mae}</em>، مقابل <em>{base}</em> بالتخمين.",
+        "acc_t": "الدقة Accuracy",
+        "acc_s": "صح في {n} من كل 10",
+        "prec_s": "لما يقول {pos}، يصدق {n} من 10",
+        "rec_s": "يلتقط {n} من كل 10 حالات {pos}",
+        "avg_s": "متوسط موزون لكل الفئات",
+        "mae_t": "متوسط الخطأ MAE",
+        "mae_s": "الفرق المتوقع عن القيمة الحقيقية",
+        "r2_s": "يفسر {p} من التغير في الهدف",
+        "base_t": "خط الأساس",
+        "base_s": "التخمين بدون نموذج",
+        "no_beat": "ما تجاوز أي نموذج خط الأساس بوضوح، فالخصائص المختارة ما تفسر الهدف.",
+        "too_good": "النتيجة أجمل من اللازم ({score}). غالباً فيه تسرب بيانات، راجع الخصائص.",
+        "importance": "أهم الخصائص",
+        "compare": "مقارنة النماذج",
+        "cm": "أين يخطئ النموذج؟",
         "actual": "الواقع",
         "predicted": "التوقع",
-        "rules": "🌳 قواعد شجرة القرار",
-        "try": "🧪 جرّب تنبؤ",
+        "rules": "قواعد شجرة القرار",
+        "s5": "استخدم النموذج",
         "predict_btn": "تنبأ",
-        "pred_result": "التوقع: **{value}**",
-        "pred_proba": "احتمال الفئة {label}: **{p:.0%}**",
-        "risk": "📌 قائمة عمل: أعلى الصفوف احتمالاً",
-        "risk_dl": "تحميل القائمة CSV",
-        "explain": "✨ اشرح النتيجة بلغة العمل",
+        "pred_result": "التوقع: <b>{value}</b>",
+        "pred_proba": " · الاحتمال {p}",
+        "risk_dl": "تحميل قائمة العمل CSV",
+        "explain": "اشرح النتيجة بلغة العمل",
         "limits": "حدود النموذج: الارتباط ليس سببية، والنتيجة على هذي البيانات فقط، والتقسيم عشوائي.",
         "model_base": "خط الأساس",
         "model_tree": "شجرة القرار",
@@ -77,48 +106,76 @@ LABELS = {
         "model_linear": "الانحدار الخطي",
     },
     "en": {
-        "tab_dashboard": "📊 Dashboard",
-        "tab_predict": "🔮 Predictive Model",
+        "tab_dashboard": "Dashboard",
+        "tab_predict": "Predictive Model",
         "header": "Predictive Model",
-        "intro": "Pick the column you want to predict. The app builds a baseline and two models and compares them on data they never saw.",
-        "rows_note": "Runs on the filtered data: {rows} rows.",
-        "target": "🎯 What do you want to predict? (target)",
+        "intro": "Build a model that predicts from your data in five steps, no code needed. Runs on the filtered data: {rows} rows.",
+        "steps": ["Question", "Features", "Training", "Result", "Use"],
+        "step": "Step",
+        "s1": "What do you want to predict?",
+        "target": "Target column",
+        "pick": "Pick a column",
         "mode": "Question type",
+        "mode_thr": "Yes / No (classification)",
         "mode_reg": "A number (regression)",
-        "mode_thr": "Yes / No: is the value above a threshold? (classification)",
         "threshold": "Threshold",
-        "thr_note": "Target = 1 if {col} ≥ {thr}, else 0",
-        "features": "📥 Features (X)",
-        "features_help": "Choose columns that are known before the outcome happens.",
-        "as_cat": "Numeric columns to treat as categories (e.g. hour or month)",
-        "leak_note": "⚠️ Leakage check: don't pick columns measured at the same time as the outcome or after it.",
-        "skipped": "Skipped automatically: {cols}",
-        "need_features": "Pick at least one feature.",
-        "too_many_classes": "The target has {n} classes, which is too many for a simple model. Pick another column or turn it into yes/no.",
+        "q_thr": "Your question: will <b>{col}</b> be greater than or equal to <b>{thr}</b>?",
+        "q_cls": "Your question: what will <b>{col}</b> be?",
+        "q_reg": "Your question: how much will <b>{col}</b> be?",
+        "yes": "Yes",
+        "no": "No",
+        "too_many_classes": "The target has {n} classes, too many for a simple model. Pick another column.",
         "one_class": "The target has a single value, so there is nothing to predict.",
+        "s2": "Which information should it use?",
+        "s2_help": "Pick columns that are known before the outcome happens.",
+        "col_pick": "Use",
+        "col_name": "Column",
+        "col_status": "Status",
+        "col_reason": "Reason",
+        "ok": "Suitable",
+        "ok_reason": "No sign of leakage",
+        "leak": "Possible leakage",
+        "leak_reason": "Strongly correlated with the target ({c})",
+        "skipped": "Skipped automatically: {cols}",
+        "why_date": "date",
+        "why_id": "ID",
+        "why_text": "too many text values",
+        "why_const": "single value",
+        "as_cat": "Numeric columns to treat as categories (e.g. hour or month)",
+        "s3": "Train the model",
+        "train": "Train the model",
+        "train_note": "Splits the data 75% training / 25% test and builds a baseline and two models.",
+        "need_features": "Pick at least one column from the table.",
+        "changed": "Settings changed, press Train the model again.",
         "too_few": "Too few rows to split (fewer than 20).",
-        "task_cls": "Task type: **classification**",
-        "task_reg": "Task type: **regression**",
-        "split": "Training: {train} rows (75%) · Test: {test} rows (25%)",
-        "balance": "Target distribution",
-        "results": "📋 Model comparison on the test set",
-        "best": "🏆 Best model: **{model}**",
-        "beats": "Beats the baseline ({base}) by {diff} points.",
-        "no_beat": "⚠️ No model clearly beats the baseline, so the chosen features don't explain the target.",
-        "too_good": "⚠️ The score looks too good ({score}). This usually means data leakage, review the features.",
-        "corr_warn": "⚠️ These columns are strongly correlated with the target ({cols}); make sure they are known before the outcome.",
-        "importance": "🔍 Most important features (decision tree)",
-        "cm": "🧩 Where does the model go wrong? (confusion matrix)",
+        "split": "Training: {train} rows · Test: {test} rows",
+        "s4": "Result",
+        "sent_cls": "The best model is <em>{model}</em>: right <em>{acc}</em> of the time, versus <em>{base}</em> by guessing.",
+        "sent_reg": "The best model is <em>{model}</em>: average error <em>{mae}</em>, versus <em>{base}</em> by guessing.",
+        "acc_t": "Accuracy",
+        "acc_s": "Right in {n} out of 10",
+        "prec_s": "When it says {pos}, it is right {n} out of 10",
+        "rec_s": "Catches {n} out of 10 {pos} cases",
+        "avg_s": "Weighted average over all classes",
+        "mae_t": "Mean absolute error",
+        "mae_s": "Expected gap from the real value",
+        "r2_s": "Explains {p} of the variation in the target",
+        "base_t": "Baseline",
+        "base_s": "Guessing without a model",
+        "no_beat": "No model clearly beats the baseline, so the chosen features don't explain the target.",
+        "too_good": "The score looks too good ({score}). This usually means data leakage, review the features.",
+        "importance": "Most important features",
+        "compare": "Model comparison",
+        "cm": "Where does the model go wrong?",
         "actual": "Actual",
         "predicted": "Predicted",
-        "rules": "🌳 Decision tree rules",
-        "try": "🧪 Try a prediction",
+        "rules": "Decision tree rules",
+        "s5": "Use the model",
         "predict_btn": "Predict",
-        "pred_result": "Prediction: **{value}**",
-        "pred_proba": "Probability of {label}: **{p:.0%}**",
-        "risk": "📌 Action list: rows with the highest probability",
-        "risk_dl": "Download the list as CSV",
-        "explain": "✨ Explain the result in business terms",
+        "pred_result": "Prediction: <b>{value}</b>",
+        "pred_proba": " · probability {p}",
+        "risk_dl": "Download the action list (CSV)",
+        "explain": "Explain the result in business terms",
         "limits": "Model limits: correlation is not causation, results hold for this data only, and the split is random.",
         "model_base": "Baseline",
         "model_tree": "Decision Tree",
@@ -127,7 +184,26 @@ LABELS = {
     },
 }
 
-COLORS = ["#2563EB", "#8B5CF6", "#38BDF8", "#94A3B8"]
+CSS = """
+<style>
+.pm-steps { display: flex; gap: 10px; margin: 6px 0 18px; flex-wrap: wrap; }
+.pm-step { flex: 1; min-width: 110px; display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px; border-radius: 10px; color: #94a3b8;
+    background: rgba(15, 23, 42, .6); border: 1px solid rgba(100, 116, 139, .3); }
+.pm-step b { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+    background: #1f2937; color: #cbd5e1; font-size: .85rem; flex: none; }
+.pm-step.done { color: #e2e8f0; border-color: rgba(59, 130, 246, .5); }
+.pm-step.done b { background: #2563eb; color: #fff; }
+.pm-h { font-size: 1.15rem; font-weight: 700; margin: 2px 0 10px; }
+.pm-h span { color: #60a5fa; margin-inline-end: 8px; }
+.pm-box { margin-top: 6px; padding: 12px 14px; border-radius: 10px;
+    background: rgba(37, 99, 235, .12); border: 1px solid rgba(59, 130, 246, .35); }
+.pm-box small { display: block; color: #94a3b8; margin-top: 4px; }
+.pm-box.hot { background: rgba(239, 68, 68, .12); border-color: rgba(239, 68, 68, .35); }
+.pm-big { font-size: 1.3rem; line-height: 1.7; margin: 4px 0 14px; }
+.pm-big em { font-style: normal; color: #60a5fa; font-weight: 700; }
+</style>
+"""
 
 
 def pl(key):
@@ -139,31 +215,44 @@ def is_id_like(col):
     return "id" in re.split(r"[\W_]+", str(col).lower())
 
 
-def candidate_features(df, target):
-    """Columns that can be used as features, plus the ones skipped and why."""
-    usable, skipped = [], []
+def skip_reason(series, col):
+    """Why a column can't be a feature, or None if it can."""
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return pl("why_date")
+    if is_id_like(col):
+        return pl("why_id")
+    if series.nunique() <= 1:
+        return pl("why_const")
+    if not pd.api.types.is_numeric_dtype(series) and series.nunique() > MAX_TEXT_LEVELS:
+        return pl("why_text")
+    return None
+
+
+def feature_table(df, target):
+    """One row per usable column with its status, plus the skipped columns."""
+    rows, skipped = [], []
+    numeric_target = pd.api.types.is_numeric_dtype(df[target])
     for col in df.columns:
         if col == target:
             continue
-        series = df[col]
-        if is_id_like(col) or pd.api.types.is_datetime64_any_dtype(series):
-            skipped.append(col)
-        elif not pd.api.types.is_numeric_dtype(series) and series.nunique() > MAX_TEXT_LEVELS:
-            skipped.append(col)
-        elif series.nunique() <= 1:
-            skipped.append(col)
-        else:
-            usable.append(col)
-    return usable, skipped
+        why = skip_reason(df[col], col)
+        if why:
+            skipped.append(f"{col} ({why})")
+            continue
+        status, reason = pl("ok"), pl("ok_reason")
+        if numeric_target and pd.api.types.is_numeric_dtype(df[col]):
+            corr = abs(df[col].corr(df[target]))
+            if pd.notna(corr) and corr >= LEAK_CORR:
+                status, reason = pl("leak"), pl("leak_reason").format(c=f"{corr:.2f}")
+        rows.append({pl("col_pick"): False, pl("col_name"): str(col),
+                     pl("col_status"): status, pl("col_reason"): reason})
+    return pd.DataFrame(rows), skipped
 
 
 def build_xy(df, target, features, as_category, threshold=None):
     """Turn the chosen columns into a numeric X and a target y."""
     data = df[features + [target]].dropna(subset=[target]).copy()
-    if threshold is not None:
-        y = (data[target] >= threshold).astype(int)
-    else:
-        y = data[target]
+    y = (data[target] >= threshold).astype(int) if threshold is not None else data[target]
     X = data[features].copy()
     for col in as_category:
         X[col] = X[col].astype(str)
@@ -175,8 +264,7 @@ def build_xy(df, target, features, as_category, threshold=None):
 
 def positive_label(y):
     """The class we care about: 1 for 0/1 targets, otherwise the rarest class."""
-    values = set(y.unique())
-    if values <= {0, 1}:
+    if set(y.unique()) <= {0, 1}:
         return 1
     return y.value_counts().idxmin()
 
@@ -184,9 +272,7 @@ def positive_label(y):
 @st.cache_data(show_spinner=False)
 def train_models(X, y, task):
     """Split 75/25, train baseline + two models, score them on the test set only."""
-    stratify = None
-    if task == "classification" and y.value_counts().min() >= 2:
-        stratify = y
+    stratify = y if task == "classification" and y.value_counts().min() >= 2 else None
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.25, random_state=42, stratify=stratify)
 
@@ -211,50 +297,26 @@ def train_models(X, y, task):
         pred = model.predict(X_test)
         if task == "classification":
             avg = dict(pos_label=pos, average="binary") if binary else dict(average="weighted")
-            row = {
-                "key": key,
-                "Accuracy": accuracy_score(y_test, pred),
-                "Precision": precision_score(y_test, pred, zero_division=0, **avg),
-                "Recall": recall_score(y_test, pred, zero_division=0, **avg),
-                "F1": f1_score(y_test, pred, zero_division=0, **avg),
-            }
+            row = {"key": key,
+                   "Accuracy": accuracy_score(y_test, pred),
+                   "Precision": precision_score(y_test, pred, zero_division=0, **avg),
+                   "Recall": recall_score(y_test, pred, zero_division=0, **avg),
+                   "F1": f1_score(y_test, pred, zero_division=0, **avg)}
             if binary:
                 col = list(model.classes_).index(pos)
                 row["AUC"] = roc_auc_score(y_test == pos, model.predict_proba(X_test)[:, col])
         else:
-            row = {
-                "key": key,
-                "MAE": mean_absolute_error(y_test, pred),
-                "R2": r2_score(y_test, pred),
-            }
+            row = {"key": key, "MAE": mean_absolute_error(y_test, pred), "R2": r2_score(y_test, pred)}
         rows.append(row)
 
     results = pd.DataFrame(rows)
+    others = results[results["key"] != "model_base"]
     if task == "classification":
-        best = results[results["key"] != "model_base"].sort_values("F1", ascending=False).iloc[0]["key"]
+        best = others.sort_values("F1", ascending=False).iloc[0]["key"]
     else:
-        best = results[results["key"] != "model_base"].sort_values("MAE").iloc[0]["key"]
-
-    return {
-        "models": models,
-        "results": results,
-        "best": best,
-        "pos": pos,
-        "binary": binary,
-        "X_test": X_test,
-        "y_test": y_test,
-        "split": (len(X_train), len(X_test)),
-    }
-
-
-def strong_correlations(X, target):
-    """Feature columns whose correlation with the target is suspiciously high."""
-    if not pd.api.types.is_numeric_dtype(target):
-        return []
-    target = target.loc[X.index].astype(float)
-    limit = LEAK_CORR_NUMBER if target.nunique() > MAX_CLASSES else LEAK_CORR_CLASS
-    corr = X.corrwith(target).abs().dropna()
-    return corr[corr >= limit].sort_values(ascending=False).index.tolist()
+        best = others.sort_values("MAE").iloc[0]["key"]
+    return {"models": models, "results": results, "best": best, "pos": pos, "binary": binary,
+            "X_test": X_test, "y_test": y_test, "split": (len(X_train), len(X_test))}
 
 
 def summary_text(target, task, out, features, threshold):
@@ -271,45 +333,127 @@ def summary_text(target, task, out, features, threshold):
             f"Top features (decision tree importance):\n{imp.to_string()}")
 
 
+def stepper(done):
+    """Progress bar of the five steps; the first `done` steps are highlighted."""
+    items = "".join(
+        f'<div class="pm-step{" done" if i < done else ""}"><b>{i + 1}</b><span>{html.escape(name)}</span></div>'
+        for i, name in enumerate(pl("steps")))
+    st.markdown(f'<div class="pm-steps">{items}</div>', unsafe_allow_html=True)
+
+
+def step_title(n, key):
+    st.markdown(f'<div class="pm-h"><span>{pl("step")} {n}</span>{html.escape(pl(key))}</div>',
+                unsafe_allow_html=True)
+
+
+def tiles(cards):
+    """Metric cards using the app's KPI card style."""
+    body = "".join(
+        f'<div class="kpi-card"><div class="kpi-value">{html.escape(v)}</div>'
+        f'<div class="kpi-title">{html.escape(t)}</div><div class="kpi-sub">{html.escape(s)}</div></div>'
+        for v, t, s in cards)
+    st.markdown(f'<div class="kpi-grid" style="grid-template-columns: repeat({len(cards)}, minmax(0, 1fr));">'
+                f'{body}</div>', unsafe_allow_html=True)
+
+
+def chart(fig, key, height=320):
+    fig.update_layout(height=height, margin=dict(l=10, r=10, t=10, b=10), dragmode=False,
+                      legend=dict(orientation="h", yanchor="top", y=-0.15))
+    st.plotly_chart(fig, width="stretch", config={"displaylogo": False}, key=key)
+
+
 def render_predictor(df, file_key, explain_fn=None):
     """Draw the whole predictive-model tab."""
+    st.markdown(CSS, unsafe_allow_html=True)
     st.subheader(pl("header"))
-    st.caption(pl("intro"))
-    st.caption(pl("rows_note").format(rows=f"{len(df):,}"))
+    st.caption(pl("intro").format(rows=f"{len(df):,}"))
+    progress = st.empty()
+    done = 0
 
-    targets = [c for c in df.columns
-               if not is_id_like(c) and not pd.api.types.is_datetime64_any_dtype(df[c])]
-    if not targets:
+    # Step 1: the question
+    with st.container(border=True):
+        step_title(1, "s1")
+        targets = [c for c in df.columns
+                   if not is_id_like(c) and not pd.api.types.is_datetime64_any_dtype(df[c])]
+        cols = st.columns([2, 2, 1])
+        target = cols[0].selectbox(pl("target"), targets, index=None, placeholder=pl("pick"),
+                                   key=f"pm_target_{file_key}")
+        threshold, task = None, "classification"
+        if target is not None:
+            y_raw = df[target].dropna()
+            if pd.api.types.is_numeric_dtype(y_raw) and y_raw.nunique() > MAX_CLASSES:
+                mode = cols[1].radio(pl("mode"), ["thr", "reg"], horizontal=True,
+                                     format_func=lambda m: pl("mode_" + m), key=f"pm_mode_{file_key}")
+                if mode == "thr":
+                    threshold = cols[2].number_input(pl("threshold"), value=float(y_raw.median()),
+                                                     key=f"pm_thr_{file_key}_{target}")
+                else:
+                    task = "regression"
+            elif y_raw.nunique() > MAX_CLASSES:
+                st.warning(pl("too_many_classes").format(n=y_raw.nunique()))
+                target = None
+            elif y_raw.nunique() < 2:
+                st.warning(pl("one_class"))
+                target = None
+
+        if target is not None:
+            if threshold is not None:
+                question = pl("q_thr").format(col=html.escape(str(target)), thr=f"{threshold:g}")
+                share = (y_raw >= threshold).mean()
+                dist = f"{pl('yes')}: {share:.1%} · {pl('no')}: {1 - share:.1%}"
+            elif task == "classification":
+                question = pl("q_cls").format(col=html.escape(str(target)))
+                dist = " · ".join(f"{html.escape(str(k))}: {v:.1%}"
+                                  for k, v in y_raw.value_counts(normalize=True).items())
+            else:
+                question = pl("q_reg").format(col=html.escape(str(target)))
+                dist = ""
+            st.markdown(f'<div class="pm-box">{question}<small>{dist}</small></div>',
+                        unsafe_allow_html=True)
+            done = 1
+
+    if target is None:
+        with progress:
+            stepper(done)
         return
-    target = st.selectbox(pl("target"), targets, key=f"pm_target_{file_key}")
-    y_raw = df[target].dropna()
 
-    threshold = None
-    if pd.api.types.is_numeric_dtype(y_raw) and y_raw.nunique() > MAX_CLASSES:
-        mode = st.radio(pl("mode"), ["thr", "reg"], horizontal=True,
-                        format_func=lambda m: pl("mode_" + m), key=f"pm_mode_{file_key}")
-        if mode == "thr":
-            threshold = st.number_input(pl("threshold"), value=float(y_raw.median()),
-                                        key=f"pm_thr_{file_key}_{target}")
-            st.caption(pl("thr_note").format(col=target, thr=f"{threshold:g}"))
-        task = "classification" if mode == "thr" else "regression"
-    else:
-        task = "classification"
-        if y_raw.nunique() > MAX_CLASSES:
-            st.warning(pl("too_many_classes").format(n=y_raw.nunique()))
-            return
+    # Step 2: the features
+    with st.container(border=True):
+        step_title(2, "s2")
+        st.caption(pl("s2_help"))
+        table, skipped = feature_table(df, target)
+        edited = st.data_editor(
+            table, hide_index=True, width="stretch", key=f"pm_feat_{file_key}_{target}",
+            disabled=[pl("col_name"), pl("col_status"), pl("col_reason")],
+            column_config={pl("col_pick"): st.column_config.CheckboxColumn(width="small")})
+        if skipped:
+            st.caption(pl("skipped").format(cols=", ".join(skipped)))
+        features = edited.loc[edited[pl("col_pick")], pl("col_name")].tolist()
+        features = [c for c in df.columns if str(c) in features]
+        numeric_feats = [c for c in features if pd.api.types.is_numeric_dtype(df[c])]
+        as_category = []
+        if numeric_feats:
+            as_category = st.multiselect(pl("as_cat"), numeric_feats, key=f"pm_cat_{file_key}_{target}")
+        if features:
+            done = 2
 
-    usable, skipped = candidate_features(df, target)
-    features = st.multiselect(pl("features"), usable, default=usable, help=pl("features_help"),
-                              key=f"pm_feat_{file_key}_{target}")
-    st.caption(pl("leak_note"))
-    if skipped:
-        st.caption(pl("skipped").format(cols=", ".join(map(str, skipped))))
-    numeric_feats = [c for c in features if pd.api.types.is_numeric_dtype(df[c])]
-    as_category = st.multiselect(pl("as_cat"), numeric_feats, key=f"pm_cat_{file_key}_{target}")
+    # Step 3: training
+    signature = (target, threshold, task, tuple(features), tuple(as_category), df.shape)
+    trained_key = f"pm_trained_{file_key}"
+    with st.container(border=True):
+        step_title(3, "s3")
+        if st.button(pl("train"), type="primary", key=f"pm_train_{file_key}", disabled=not features):
+            st.session_state[trained_key] = signature
+            st.session_state.pop(f"pm_ai_{file_key}", None)
+        st.caption(pl("train_note"))
+        if not features:
+            st.info(pl("need_features"))
+        elif st.session_state.get(trained_key) not in (None, signature):
+            st.info(pl("changed"))
 
-    if not features:
-        st.info(pl("need_features"))
+    if not features or st.session_state.get(trained_key) != signature:
+        with progress:
+            stepper(done)
         return
 
     X, y = build_xy(df, target, features, as_category, threshold)
@@ -319,124 +463,135 @@ def render_predictor(df, file_key, explain_fn=None):
     if y.nunique() < 2:
         st.warning(pl("one_class"))
         return
+    with st.spinner(""):
+        out = train_models(X, y, task)
+    best_key = out["best"]
+    best_model = out["models"][best_key]
+    scores = out["results"].set_index("key")
+    pos_name = pl("yes") if threshold is not None else str(out["pos"])
 
-    st.markdown(pl("task_cls") if task == "classification" else pl("task_reg"))
-    if task == "classification":
-        st.caption(f"{pl('balance')}: " + " · ".join(
-            f"{k}: {v:.1%}" for k, v in y.value_counts(normalize=True).items()))
+    def label(value):
+        if threshold is not None:
+            return pl("yes") if value == 1 else pl("no")
+        return str(value)
 
-    out = train_models(X, y, task)
-    st.caption(pl("split").format(train=f"{out['split'][0]:,}", test=f"{out['split'][1]:,}"))
-
-    # Model comparison table and chart
-    st.markdown(f"#### {pl('results')}")
-    results = out["results"].copy()
-    results.insert(0, "Model", results.pop("key").map(pl))
-    st.dataframe(results.round(3), hide_index=True, width="stretch")
-
-    metric_cols = ["Accuracy", "Precision", "Recall"] if task == "classification" else ["MAE"]
-    long = results.melt(id_vars="Model", value_vars=metric_cols, var_name="Metric", value_name="Score")
-    fig = px.bar(long, x="Model", y="Score", color="Metric", barmode="group", text_auto=".2f",
-                 color_discrete_sequence=COLORS)
-    fig.update_layout(height=360, margin=dict(l=10, r=10, t=30, b=10), dragmode=False,
-                      legend=dict(orientation="h", yanchor="top", y=-0.15))
-    st.plotly_chart(fig, width="stretch", config={"displaylogo": False}, key=f"pm_cmp_{file_key}")
-
-    # Best model and honest warnings
-    main_metric = "Accuracy" if task == "classification" else "R2"
-    scores = out["results"].set_index("key")[main_metric]
-    best_score = scores[out["best"]]
-    st.success(pl("best").format(model=pl(out["best"])))
-    if task == "classification":
-        diff = (best_score - scores["model_base"]) * 100
-        if diff >= 2:
-            st.caption(pl("beats").format(base=f"{scores['model_base']:.1%}", diff=f"{diff:.1f}"))
-        else:
-            st.warning(pl("no_beat"))
-    elif best_score <= 0.05:
-        st.warning(pl("no_beat"))
-    if best_score >= TOO_GOOD:
-        st.error(pl("too_good").format(score=f"{best_score:.3f}"))
-    leaks = strong_correlations(X, df[target])
-    if leaks:
-        st.warning(pl("corr_warn").format(cols=", ".join(leaks[:5])))
-
-    left, right = st.columns(2)
-
-    # Feature importance
-    tree = out["models"]["model_tree"]
-    imp = pd.Series(tree.feature_importances_, index=X.columns).nlargest(8).sort_values()
-    imp = imp[imp > 0]
-    with left:
-        st.markdown(f"#### {pl('importance')}")
-        fig = px.bar(x=imp.values, y=imp.index, orientation="h", text_auto=".2f",
-                     color_discrete_sequence=[COLORS[1]])
-        fig.update_layout(height=340, margin=dict(l=10, r=10, t=10, b=10), dragmode=False,
-                          xaxis_title=None, yaxis_title=None)
-        st.plotly_chart(fig, width="stretch", config={"displaylogo": False}, key=f"pm_imp_{file_key}")
-
-    # Confusion matrix of the best model
-    best_model = out["models"][out["best"]]
-    with right:
+    # Step 4: the result in plain language
+    with st.container(border=True):
+        step_title(4, "s4")
+        st.caption(pl("split").format(train=f"{out['split'][0]:,}", test=f"{out['split'][1]:,}"))
         if task == "classification":
-            st.markdown(f"#### {pl('cm')}")
-            labels = list(best_model.classes_)
-            cm = confusion_matrix(out["y_test"], best_model.predict(out["X_test"]), labels=labels)
-            fig = px.imshow(cm, x=[str(v) for v in labels], y=[str(v) for v in labels],
-                            text_auto=True, color_continuous_scale="Blues",
-                            labels=dict(x=pl("predicted"), y=pl("actual"), color=""))
-            fig.update_layout(height=340, margin=dict(l=10, r=10, t=10, b=10),
-                              coloraxis_showscale=False, dragmode=False)
-            st.plotly_chart(fig, width="stretch", config={"displaylogo": False}, key=f"pm_cm_{file_key}")
+            acc, base = scores.loc[best_key, "Accuracy"], scores.loc["model_base", "Accuracy"]
+            st.markdown('<p class="pm-big">' + pl("sent_cls").format(
+                model=html.escape(pl(best_key)), acc=f"{acc:.1%}", base=f"{base:.1%}") + "</p>",
+                unsafe_allow_html=True)
+            prec, rec = scores.loc[best_key, "Precision"], scores.loc[best_key, "Recall"]
+            prec_sub = pl("prec_s").format(pos=pos_name, n=round(prec * 10)) if out["binary"] else pl("avg_s")
+            rec_sub = pl("rec_s").format(pos=pos_name, n=round(rec * 10)) if out["binary"] else pl("avg_s")
+            tiles([
+                (f"{acc:.1%}", pl("acc_t"), pl("acc_s").format(n=round(acc * 10))),
+                (f"{prec:.1%}", "Precision", prec_sub),
+                (f"{rec:.1%}", "Recall", rec_sub),
+            ])
+            main, beat = acc, acc - base >= 0.02
+        else:
+            mae, base = scores.loc[best_key, "MAE"], scores.loc["model_base", "MAE"]
+            r2 = scores.loc[best_key, "R2"]
+            st.markdown('<p class="pm-big">' + pl("sent_reg").format(
+                model=html.escape(pl(best_key)), mae=f"{mae:,.2f}", base=f"{base:,.2f}") + "</p>",
+                unsafe_allow_html=True)
+            tiles([
+                (f"{mae:,.2f}", pl("mae_t"), pl("mae_s")),
+                (f"{r2:.2f}", "R²", pl("r2_s").format(p=f"{max(r2, 0):.0%}")),
+                (f"{base:,.2f}", pl("base_t"), pl("base_s")),
+            ])
+            main, beat = r2, r2 > 0.05
+        if not beat:
+            st.warning(pl("no_beat"))
+        if main >= TOO_GOOD:
+            st.error(pl("too_good").format(score=f"{main:.3f}"))
 
-    with st.expander(pl("rules")):
-        st.code(export_text(tree, feature_names=list(X.columns)), language=None)
+        tree = out["models"]["model_tree"]
+        with st.expander(pl("importance"), expanded=True):
+            imp = pd.Series(tree.feature_importances_, index=X.columns).nlargest(8).sort_values()
+            imp = imp[imp > 0]
+            fig = px.bar(x=imp.values, y=imp.index, orientation="h", text_auto=".2f",
+                         color_discrete_sequence=[COLORS[1]])
+            fig.update_layout(xaxis_title=None, yaxis_title=None)
+            chart(fig, f"pm_imp_{file_key}", height=60 + 34 * len(imp))
 
-    # Action list: rows most likely to be the positive class
-    if out["binary"]:
-        st.markdown(f"#### {pl('risk')}")
-        col = list(best_model.classes_).index(out["pos"])
-        ranked = df.loc[X.index].copy()
-        ranked["Probability"] = best_model.predict_proba(X)[:, col].round(3)
-        ranked = ranked.sort_values("Probability", ascending=False)
-        st.dataframe(ranked.head(10), hide_index=True, width="stretch")
-        st.download_button(pl("risk_dl"), ranked.to_csv(index=False).encode("utf-8-sig"),
-                           file_name="prediction_action_list.csv", mime="text/csv",
-                           key=f"pm_risk_dl_{file_key}")
+        with st.expander(pl("compare")):
+            results = out["results"].copy()
+            results.insert(0, "Model", results.pop("key").map(pl))
+            st.dataframe(results.round(3), hide_index=True, width="stretch")
+            metrics = ["Accuracy", "Precision", "Recall"] if task == "classification" else ["MAE"]
+            long = results.melt(id_vars="Model", value_vars=metrics, var_name="Metric", value_name="Score")
+            fig = px.bar(long, x="Model", y="Score", color="Metric", barmode="group", text_auto=".2f",
+                         color_discrete_sequence=COLORS)
+            chart(fig, f"pm_cmp_{file_key}")
 
-    # Try a prediction with the best model
-    st.markdown(f"#### {pl('try')}")
-    with st.form(f"pm_form_{file_key}"):
-        cols = st.columns(min(len(features), 3))
-        inputs = {}
-        for i, col_name in enumerate(features):
-            series = df[col_name].dropna()
-            box = cols[i % len(cols)]
-            if pd.api.types.is_numeric_dtype(series) and col_name not in as_category:
-                inputs[col_name] = box.number_input(str(col_name), value=float(series.median()))
-            else:
-                options = sorted(series.unique().tolist(), key=str)
-                inputs[col_name] = box.selectbox(str(col_name), options)
-        submitted = st.form_submit_button(pl("predict_btn"))
-    if submitted:
-        row = pd.DataFrame([inputs])
-        for col_name in as_category:
-            row[col_name] = row[col_name].astype(str)
-        row = pd.get_dummies(row).astype(float).reindex(columns=X.columns, fill_value=0)
-        value = best_model.predict(row)[0]
-        shown = f"{value:,.2f}" if task == "regression" else str(value)
-        st.info(pl("pred_result").format(value=shown))
+        if task == "classification":
+            with st.expander(pl("cm")):
+                classes = list(best_model.classes_)
+                cm = confusion_matrix(out["y_test"], best_model.predict(out["X_test"]), labels=classes)
+                names = [label(c) for c in classes]
+                fig = px.imshow(cm, x=names, y=names, text_auto=True, color_continuous_scale="Blues",
+                                labels=dict(x=pl("predicted"), y=pl("actual"), color=""))
+                fig.update_layout(coloraxis_showscale=False)
+                chart(fig, f"pm_cm_{file_key}", height=300)
+
+        with st.expander(pl("rules")):
+            st.code(export_text(tree, feature_names=list(X.columns)), language=None)
+
+    # Step 5: use the model
+    with st.container(border=True):
+        step_title(5, "s5")
+        with st.form(f"pm_form_{file_key}", border=False):
+            boxes = st.columns(min(len(features), 4))
+            inputs = {}
+            for i, col_name in enumerate(features):
+                series = df[col_name].dropna()
+                box = boxes[i % len(boxes)]
+                if pd.api.types.is_numeric_dtype(series) and col_name not in as_category:
+                    inputs[col_name] = box.number_input(str(col_name), value=float(series.median()))
+                else:
+                    inputs[col_name] = box.selectbox(str(col_name), sorted(series.unique().tolist(), key=str))
+            submitted = st.form_submit_button(pl("predict_btn"), type="primary")
+        if submitted:
+            row = pd.DataFrame([inputs])
+            for col_name in as_category:
+                row[col_name] = row[col_name].astype(str)
+            row = pd.get_dummies(row).astype(float).reindex(columns=X.columns, fill_value=0)
+            value = best_model.predict(row)[0]
+            text = pl("pred_result").format(
+                value=f"{value:,.2f}" if task == "regression" else html.escape(label(value)))
+            hot = ""
+            if out["binary"]:
+                p = best_model.predict_proba(row)[0, list(best_model.classes_).index(out["pos"])]
+                text += pl("pred_proba").format(p=f"{p:.0%}")
+                hot = " hot" if value == out["pos"] else ""
+            st.markdown(f'<div class="pm-box{hot}">{text}</div>', unsafe_allow_html=True)
+
+        buttons = st.columns(2)
         if out["binary"]:
-            col = list(best_model.classes_).index(out["pos"])
-            st.caption(pl("pred_proba").format(label=out["pos"], p=best_model.predict_proba(row)[0, col]))
+            ranked = df.loc[X.index].copy()
+            ranked["Probability"] = best_model.predict_proba(X)[:, list(best_model.classes_).index(out["pos"])]
+            ranked = ranked.sort_values("Probability", ascending=False).round({"Probability": 3})
+            buttons[0].download_button(pl("risk_dl"), ranked.to_csv(index=False).encode("utf-8-sig"),
+                                       file_name="prediction_action_list.csv", mime="text/csv",
+                                       key=f"pm_risk_dl_{file_key}", width="stretch")
+        ai_key = f"pm_ai_{file_key}"
+        if explain_fn is not None and buttons[1].button(pl("explain"), key=f"pm_explain_{file_key}",
+                                                         width="stretch"):
+            language = "Arabic" if st.session_state.get("lang") == "ar" else "English"
+            question = (f"Explain these model results in {language} for a business decision maker: "
+                        "which model to trust and why, what the top features mean, the main risks "
+                        "(leakage, small data, correlation vs causation) and one actionable "
+                        "recommendation. Use only the numbers given.")
+            st.session_state[ai_key] = st.write_stream(
+                explain_fn(question, [], summary_text(target, task, out, features, threshold)))
+        elif st.session_state.get(ai_key):
+            st.markdown(st.session_state[ai_key])
+        st.caption(pl("limits"))
 
-    st.caption(pl("limits"))
-
-    # AI explanation in business language
-    if explain_fn is not None and st.button(pl("explain"), key=f"pm_explain_{file_key}"):
-        language = "Arabic" if st.session_state.get("lang") == "ar" else "English"
-        question = (f"Explain these model results in {language} for a business decision maker: "
-                    "which model to trust and why, what the top features mean, the main risks "
-                    "(leakage, small data, correlation vs causation) and one actionable recommendation. "
-                    "Use only the numbers given.")
-        st.write_stream(explain_fn(question, [], summary_text(target, task, out, features, threshold)))
+    with progress:
+        stepper(5)
