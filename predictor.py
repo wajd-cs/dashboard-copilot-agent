@@ -16,6 +16,8 @@ from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score, mean_absolute_error,
                              precision_score, r2_score, recall_score, roc_auc_score)
 from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor, export_text
 
 MAX_CLASSES = 10          # more classes than this is not a simple classification
@@ -192,7 +194,7 @@ def train_models(X, y, task):
         models = {
             "model_base": DummyClassifier(strategy="most_frequent"),
             "model_tree": DecisionTreeClassifier(max_depth=3, random_state=42),
-            "model_logit": LogisticRegression(max_iter=5000),
+            "model_logit": make_pipeline(StandardScaler(), LogisticRegression(max_iter=5000)),
         }
     else:
         models = {
