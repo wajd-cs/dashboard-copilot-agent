@@ -2,15 +2,19 @@
 
 A guided, five-step flow that works on any uploaded file:
 1. the question (target), 2. the features, 3. training,
-4. the result in plain language, 5. using the model.
+4. the result in plain language, 5. using the model (live what-if, probability map, AI explanation).
 Baseline + Decision Tree + Logistic/Linear Regression, scored on a 25% test set.
+The whole tab is a Streamlit fragment, so clicks here only rerun this tab.
 """
 
 import html
 import re
+import time
 
+import numpy as np
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.linear_model import LinearRegression, LogisticRegression
@@ -19,13 +23,16 @@ from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score, mean_ab
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor, export_text
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor, export_graphviz
 
 MAX_CLASSES = 10          # more classes than this is not a simple classification
 MAX_TEXT_LEVELS = 50      # text columns with more values than this are skipped
+MAX_SLIDER_VALUES = 60    # numeric columns with fewer distinct values get a slider
+MAX_MAP_VALUES = 30       # most values shown on one axis of the probability map
 LEAK_CORR = 0.9           # a feature this correlated with a numeric target may be leakage
 TOO_GOOD = 0.98           # a test score above this is suspicious
 COLORS = ["#2563EB", "#8B5CF6", "#38BDF8"]
+WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
 LABELS = {
     "ar": {
@@ -71,6 +78,15 @@ LABELS = {
         "need_features": "اختر عمود واحد على الأقل من الجدول.",
         "changed": "غيّرت الإعدادات، اضغط درّب النموذج مرة ثانية.",
         "too_few": "البيانات قليلة جداً للتقسيم (أقل من 20 صف).",
+        "training": "جاري التدريب...",
+        "st_prep": "تجهيز X و y وتحويل النصوص لأعمدة 0 و 1",
+        "st_split": "تقسيم البيانات: {train} صف للتدريب و {test} للاختبار",
+        "st_base": "بناء خط الأساس",
+        "st_tree": "تدريب شجرة القرار",
+        "st_second": "تدريب {model}",
+        "st_compare": "المقارنة على بيانات الاختبار فقط",
+        "st_done": "اكتمل التدريب",
+        "toast": "النموذج جاهز",
         "split": "التدريب: {train} صف · الاختبار: {test} صف",
         "s4": "النتيجة",
         "sent_cls": "أفضل نموذج هو <em>{model}</em>: يصيب <em>{acc}</em> من المرات، مقابل <em>{base}</em> بالتخمين.",
@@ -92,13 +108,21 @@ LABELS = {
         "cm": "أين يخطئ النموذج؟",
         "actual": "الواقع",
         "predicted": "التوقع",
-        "rules": "قواعد شجرة القرار",
+        "rules": "شجرة القرار",
+        "rules_note": "اقرأها من فوق: كل مربع سؤال، السهم اليسار = نعم واليمين = لا، ولون المربع يوضح النتيجة الغالبة.",
         "s5": "استخدم النموذج",
-        "predict_btn": "تنبأ",
-        "pred_result": "التوقع: <b>{value}</b>",
-        "pred_proba": " · الاحتمال {p}",
+        "live": "غيّر القيم وشوف التوقع يتغير مباشرة.",
+        "pred_value": "التوقع",
+        "pred_class": "التوقع: <b>{value}</b>",
+        "proba_of": "احتمال {pos}",
+        "map": "خريطة الاحتمال",
+        "map_reg": "خريطة التوقع",
+        "map_note": "كل خانة توقع النموذج لهذا المزيج، وباقي القيم ثابتة على اختياراتك فوق.",
+        "map_x": "المحور الأفقي",
+        "map_y": "المحور العمودي",
         "risk_dl": "تحميل قائمة العمل CSV",
         "explain": "اشرح النتيجة بلغة العمل",
+        "explaining": "Gemini يكتب الشرح...",
         "limits": "حدود النموذج: الارتباط ليس سببية، والنتيجة على هذي البيانات فقط، والتقسيم عشوائي.",
         "model_base": "خط الأساس",
         "model_tree": "شجرة القرار",
@@ -148,6 +172,15 @@ LABELS = {
         "need_features": "Pick at least one column from the table.",
         "changed": "Settings changed, press Train the model again.",
         "too_few": "Too few rows to split (fewer than 20).",
+        "training": "Training...",
+        "st_prep": "Preparing X and y and turning text into 0/1 columns",
+        "st_split": "Splitting the data: {train} rows for training and {test} for testing",
+        "st_base": "Building the baseline",
+        "st_tree": "Training the decision tree",
+        "st_second": "Training {model}",
+        "st_compare": "Comparing on the test set only",
+        "st_done": "Training complete",
+        "toast": "The model is ready",
         "split": "Training: {train} rows · Test: {test} rows",
         "s4": "Result",
         "sent_cls": "The best model is <em>{model}</em>: right <em>{acc}</em> of the time, versus <em>{base}</em> by guessing.",
@@ -169,13 +202,21 @@ LABELS = {
         "cm": "Where does the model go wrong?",
         "actual": "Actual",
         "predicted": "Predicted",
-        "rules": "Decision tree rules",
+        "rules": "Decision tree",
+        "rules_note": "Read it from the top: each box is a question, left = yes and right = no, and the color shows the main outcome.",
         "s5": "Use the model",
-        "predict_btn": "Predict",
-        "pred_result": "Prediction: <b>{value}</b>",
-        "pred_proba": " · probability {p}",
+        "live": "Change the values and watch the prediction update instantly.",
+        "pred_value": "Prediction",
+        "pred_class": "Prediction: <b>{value}</b>",
+        "proba_of": "Probability of {pos}",
+        "map": "Probability map",
+        "map_reg": "Prediction map",
+        "map_note": "Each cell is the model's prediction for that combination; other values stay at your choices above.",
+        "map_x": "Horizontal axis",
+        "map_y": "Vertical axis",
         "risk_dl": "Download the action list (CSV)",
         "explain": "Explain the result in business terms",
+        "explaining": "Gemini is writing the explanation...",
         "limits": "Model limits: correlation is not causation, results hold for this data only, and the split is random.",
         "model_base": "Baseline",
         "model_tree": "Decision Tree",
@@ -186,22 +227,41 @@ LABELS = {
 
 CSS = """
 <style>
+@keyframes pmUp { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes pmGrow { from { width: 0; } }
+@keyframes pmPulse {
+    0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, .6); }
+    70% { box-shadow: 0 0 0 10px rgba(59, 130, 246, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+}
+@keyframes pmGlow {
+    0%, 100% { border-color: rgba(239, 68, 68, .35); }
+    50% { border-color: rgba(239, 68, 68, .85); }
+}
+[class*="st-key-pm_card"] { animation: pmUp .6s cubic-bezier(.16, 1, .3, 1) both;
+    transition: border-color .25s ease, box-shadow .25s ease; }
+[class*="st-key-pm_card"]:hover { box-shadow: 0 10px 30px -12px rgba(59, 130, 246, .35); }
 .pm-steps { display: flex; gap: 10px; margin: 6px 0 18px; flex-wrap: wrap; }
 .pm-step { flex: 1; min-width: 110px; display: flex; align-items: center; gap: 10px;
-    padding: 10px 12px; border-radius: 10px; color: #94a3b8;
+    padding: 10px 12px; border-radius: 10px; color: #94a3b8; transition: all .4s ease;
     background: rgba(15, 23, 42, .6); border: 1px solid rgba(100, 116, 139, .3); }
 .pm-step b { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
-    background: #1f2937; color: #cbd5e1; font-size: .85rem; flex: none; }
+    background: #1f2937; color: #cbd5e1; font-size: .85rem; flex: none; transition: all .4s ease; }
 .pm-step.done { color: #e2e8f0; border-color: rgba(59, 130, 246, .5); }
 .pm-step.done b { background: #2563eb; color: #fff; }
+.pm-step.now { color: #e2e8f0; border-color: rgba(59, 130, 246, .8); }
+.pm-step.now b { background: #1d4ed8; color: #fff; animation: pmPulse 1.6s infinite; }
 .pm-h { font-size: 1.15rem; font-weight: 700; margin: 2px 0 10px; }
 .pm-h span { color: #60a5fa; margin-inline-end: 8px; }
-.pm-box { margin-top: 6px; padding: 12px 14px; border-radius: 10px;
+.pm-box { margin-top: 6px; padding: 12px 14px; border-radius: 10px; animation: pmUp .45s ease both;
     background: rgba(37, 99, 235, .12); border: 1px solid rgba(59, 130, 246, .35); }
 .pm-box small { display: block; color: #94a3b8; margin-top: 4px; }
-.pm-box.hot { background: rgba(239, 68, 68, .12); border-color: rgba(239, 68, 68, .35); }
-.pm-big { font-size: 1.3rem; line-height: 1.7; margin: 4px 0 14px; }
+.pm-box.hot { background: rgba(239, 68, 68, .12); animation: pmUp .45s ease both, pmGlow 2s ease-in-out infinite; }
+.pm-big { font-size: 1.3rem; line-height: 1.7; margin: 4px 0 14px; animation: pmUp .6s ease both; }
 .pm-big em { font-style: normal; color: #60a5fa; font-weight: 700; }
+.pm-bar { height: 6px; border-radius: 4px; background: rgba(148, 163, 184, .2); margin-top: 10px; overflow: hidden; }
+.pm-bar i { display: block; height: 100%; border-radius: 4px;
+    background: linear-gradient(90deg, #2563eb, #38bdf8); animation: pmGrow 1.3s cubic-bezier(.16, 1, .3, 1) both; }
 </style>
 """
 
@@ -249,17 +309,25 @@ def feature_table(df, target):
     return pd.DataFrame(rows), skipped
 
 
+def encode(frame, as_category, columns=None):
+    """Same encoding for training data and for new rows: text -> 0/1 columns."""
+    frame = frame.copy()
+    for col in as_category:
+        frame[col] = frame[col].astype(str)
+    encoded = pd.get_dummies(frame, dummy_na=False).astype(float)
+    if columns is not None:
+        encoded = encoded.reindex(columns=columns, fill_value=0)
+    return encoded
+
+
 def build_xy(df, target, features, as_category, threshold=None):
     """Turn the chosen columns into a numeric X and a target y."""
     data = df[features + [target]].dropna(subset=[target]).copy()
     y = (data[target] >= threshold).astype(int) if threshold is not None else data[target]
     X = data[features].copy()
-    for col in as_category:
-        X[col] = X[col].astype(str)
-    numeric = X.select_dtypes(include="number").columns
+    numeric = [c for c in X.select_dtypes(include="number").columns if c not in as_category]
     X[numeric] = X[numeric].fillna(X[numeric].median())
-    X = pd.get_dummies(X, dummy_na=False).astype(float)
-    return X, y
+    return encode(X, as_category), y
 
 
 def positive_label(y):
@@ -328,15 +396,45 @@ def summary_text(target, task, out, features, threshold):
     imp = pd.Series(tree.feature_importances_, index=out["X_test"].columns).nlargest(3).round(2)
     goal = f"{target} >= {threshold} (yes/no)" if threshold is not None else target
     return (f"Predictive model on the uploaded data.\nTarget: {goal}\nTask: {task}\n"
-            f"Features: {', '.join(features)}\nTrain/test rows: {out['split']}\n"
+            f"Features: {', '.join(map(str, features))}\nTrain/test rows: {out['split']}\n"
             f"Results on the test set:\n{table}\nBest model: {pl(out['best'])}\n"
             f"Top features (decision tree importance):\n{imp.to_string()}")
 
 
+def tree_dot(tree, columns, class_names):
+    """Graphviz picture of the decision tree, styled for the dark app."""
+    dot = export_graphviz(tree, out_file=None, feature_names=list(map(str, columns)),
+                          class_names=class_names, filled=True, rounded=True,
+                          impurity=False, proportion=True, precision=2)
+    dot = dot.replace('color="black"', 'color="#334155"')
+    dot = dot.replace('edge [fontname="helvetica"] ;',
+                      'edge [fontname="helvetica", color="#94a3b8", fontcolor="#cbd5e1"] ;\n'
+                      'bgcolor="transparent";')
+    return dot.replace('headlabel="True"', f'headlabel="{pl("yes")}"') \
+              .replace('headlabel="False"', f'headlabel="{pl("no")}"')
+
+
+def ordered_values(series):
+    """Distinct values in a natural order (weekdays in week order)."""
+    values = series.dropna().unique().tolist()
+    if set(map(str, values)) <= set(WEEKDAYS):
+        return [d for d in WEEKDAYS if d in set(map(str, values))]
+    return sorted(values, key=lambda v: (isinstance(v, str), v))
+
+
+def axis_values(series, as_category):
+    """Values to put on one axis of the probability map."""
+    if pd.api.types.is_numeric_dtype(series) and series.name not in as_category \
+            and series.nunique() > MAX_MAP_VALUES:
+        return np.linspace(series.min(), series.max(), 15).round(2).tolist()
+    return ordered_values(series)[:MAX_MAP_VALUES]
+
+
 def stepper(done):
-    """Progress bar of the five steps; the first `done` steps are highlighted."""
+    """Progress bar of the five steps; finished steps are blue, the current one pulses."""
     items = "".join(
-        f'<div class="pm-step{" done" if i < done else ""}"><b>{i + 1}</b><span>{html.escape(name)}</span></div>'
+        f'<div class="pm-step{" done" if i < done else " now" if i == done else ""}">'
+        f'<b>{i + 1}</b><span>{html.escape(name)}</span></div>'
         for i, name in enumerate(pl("steps")))
     st.markdown(f'<div class="pm-steps">{items}</div>', unsafe_allow_html=True)
 
@@ -347,11 +445,13 @@ def step_title(n, key):
 
 
 def tiles(cards):
-    """Metric cards using the app's KPI card style."""
+    """Metric cards in the app's KPI style, each with an animated bar."""
     body = "".join(
         f'<div class="kpi-card"><div class="kpi-value">{html.escape(v)}</div>'
-        f'<div class="kpi-title">{html.escape(t)}</div><div class="kpi-sub">{html.escape(s)}</div></div>'
-        for v, t, s in cards)
+        f'<div class="kpi-title">{html.escape(t)}</div><div class="kpi-sub">{html.escape(s)}</div>'
+        + (f'<div class="pm-bar"><i style="width:{min(max(bar, 0), 1) * 100:.0f}%"></i></div>'
+           if bar is not None else "") + "</div>"
+        for v, t, s, bar in cards)
     st.markdown(f'<div class="kpi-grid" style="grid-template-columns: repeat({len(cards)}, minmax(0, 1fr));">'
                 f'{body}</div>', unsafe_allow_html=True)
 
@@ -362,8 +462,23 @@ def chart(fig, key, height=320):
     st.plotly_chart(fig, width="stretch", config={"displaylogo": False}, key=key)
 
 
+def gauge(value, title):
+    """Probability dial from green (low) to red (high)."""
+    color = "#10B981" if value < 40 else "#F59E0B" if value < 70 else "#EF4444"
+    fig = go.Figure(go.Indicator(
+        mode="gauge+number", value=value, number={"suffix": "%", "font": {"size": 40}},
+        title={"text": title, "font": {"size": 15}},
+        gauge={"axis": {"range": [0, 100]}, "bar": {"color": color, "thickness": 0.3},
+               "steps": [{"range": [0, 40], "color": "rgba(16,185,129,.18)"},
+                         {"range": [40, 70], "color": "rgba(245,158,11,.18)"},
+                         {"range": [70, 100], "color": "rgba(239,68,68,.18)"}]}))
+    fig.update_layout(height=230, margin=dict(l=20, r=20, t=40, b=0))
+    return fig
+
+
+@st.fragment
 def render_predictor(df, file_key, explain_fn=None):
-    """Draw the whole predictive-model tab."""
+    """Draw the whole predictive-model tab. Clicks inside it rerun only this tab."""
     st.markdown(CSS, unsafe_allow_html=True)
     st.subheader(pl("header"))
     st.caption(pl("intro").format(rows=f"{len(df):,}"))
@@ -371,7 +486,7 @@ def render_predictor(df, file_key, explain_fn=None):
     done = 0
 
     # Step 1: the question
-    with st.container(border=True):
+    with st.container(border=True, key="pm_card_1"):
         step_title(1, "s1")
         targets = [c for c in df.columns
                    if not is_id_like(c) and not pd.api.types.is_datetime64_any_dtype(df[c])]
@@ -418,7 +533,7 @@ def render_predictor(df, file_key, explain_fn=None):
         return
 
     # Step 2: the features
-    with st.container(border=True):
+    with st.container(border=True, key="pm_card_2"):
         step_title(2, "s2")
         st.caption(pl("s2_help"))
         table, skipped = feature_table(df, target)
@@ -428,8 +543,8 @@ def render_predictor(df, file_key, explain_fn=None):
             column_config={pl("col_pick"): st.column_config.CheckboxColumn(width="small")})
         if skipped:
             st.caption(pl("skipped").format(cols=", ".join(skipped)))
-        features = edited.loc[edited[pl("col_pick")], pl("col_name")].tolist()
-        features = [c for c in df.columns if str(c) in features]
+        chosen = set(edited.loc[edited[pl("col_pick")], pl("col_name")])
+        features = [c for c in df.columns if str(c) in chosen]
         numeric_feats = [c for c in features if pd.api.types.is_numeric_dtype(df[c])]
         as_category = []
         if numeric_feats:
@@ -438,16 +553,35 @@ def render_predictor(df, file_key, explain_fn=None):
             done = 2
 
     # Step 3: training
-    signature = (target, threshold, task, tuple(features), tuple(as_category), df.shape)
+    signature = (target, threshold, task, tuple(map(str, features)), tuple(map(str, as_category)), df.shape)
     trained_key = f"pm_trained_{file_key}"
-    with st.container(border=True):
+    just_trained = False
+    with st.container(border=True, key="pm_card_3"):
         step_title(3, "s3")
-        if st.button(pl("train"), type="primary", key=f"pm_train_{file_key}", disabled=not features):
-            st.session_state[trained_key] = signature
-            st.session_state.pop(f"pm_ai_{file_key}", None)
+        clicked = st.button(pl("train"), type="primary", key=f"pm_train_{file_key}", disabled=not features)
         st.caption(pl("train_note"))
         if not features:
             st.info(pl("need_features"))
+        elif clicked:
+            X, y = build_xy(df, target, features, as_category, threshold)
+            if len(y) < 20:
+                st.warning(pl("too_few"))
+            elif y.nunique() < 2:
+                st.warning(pl("one_class"))
+            else:
+                second = "model_logit" if task == "classification" else "model_linear"
+                with st.status(pl("training"), expanded=True) as status:
+                    st.write(pl("st_prep"))
+                    out = train_models(X, y, task)
+                    for line in (pl("st_split").format(train=f"{out['split'][0]:,}", test=f"{out['split'][1]:,}"),
+                                 pl("st_base"), pl("st_tree"), pl("st_second").format(model=pl(second)),
+                                 pl("st_compare")):
+                        time.sleep(0.3)
+                        st.write(line)
+                    status.update(label=pl("st_done"), state="complete", expanded=False)
+                st.session_state[trained_key] = signature
+                st.session_state.pop(f"pm_ai_{file_key}", None)
+                just_trained = True
         elif st.session_state.get(trained_key) not in (None, signature):
             st.info(pl("changed"))
 
@@ -455,20 +589,17 @@ def render_predictor(df, file_key, explain_fn=None):
         with progress:
             stepper(done)
         return
+    if just_trained:
+        st.toast(pl("toast"))
 
     X, y = build_xy(df, target, features, as_category, threshold)
-    if len(y) < 20:
-        st.warning(pl("too_few"))
-        return
-    if y.nunique() < 2:
-        st.warning(pl("one_class"))
-        return
-    with st.spinner(""):
-        out = train_models(X, y, task)
+    out = train_models(X, y, task)
     best_key = out["best"]
     best_model = out["models"][best_key]
     scores = out["results"].set_index("key")
+    binary = out["binary"]
     pos_name = pl("yes") if threshold is not None else str(out["pos"])
+    pos_index = list(best_model.classes_).index(out["pos"]) if binary else None
 
     def label(value):
         if threshold is not None:
@@ -476,7 +607,7 @@ def render_predictor(df, file_key, explain_fn=None):
         return str(value)
 
     # Step 4: the result in plain language
-    with st.container(border=True):
+    with st.container(border=True, key="pm_card_4"):
         step_title(4, "s4")
         st.caption(pl("split").format(train=f"{out['split'][0]:,}", test=f"{out['split'][1]:,}"))
         if task == "classification":
@@ -485,13 +616,11 @@ def render_predictor(df, file_key, explain_fn=None):
                 model=html.escape(pl(best_key)), acc=f"{acc:.1%}", base=f"{base:.1%}") + "</p>",
                 unsafe_allow_html=True)
             prec, rec = scores.loc[best_key, "Precision"], scores.loc[best_key, "Recall"]
-            prec_sub = pl("prec_s").format(pos=pos_name, n=round(prec * 10)) if out["binary"] else pl("avg_s")
-            rec_sub = pl("rec_s").format(pos=pos_name, n=round(rec * 10)) if out["binary"] else pl("avg_s")
-            tiles([
-                (f"{acc:.1%}", pl("acc_t"), pl("acc_s").format(n=round(acc * 10))),
-                (f"{prec:.1%}", "Precision", prec_sub),
-                (f"{rec:.1%}", "Recall", rec_sub),
-            ])
+            prec_sub = pl("prec_s").format(pos=pos_name, n=round(prec * 10)) if binary else pl("avg_s")
+            rec_sub = pl("rec_s").format(pos=pos_name, n=round(rec * 10)) if binary else pl("avg_s")
+            tiles([(f"{acc:.1%}", pl("acc_t"), pl("acc_s").format(n=round(acc * 10)), acc),
+                   (f"{prec:.1%}", "Precision", prec_sub, prec),
+                   (f"{rec:.1%}", "Recall", rec_sub, rec)])
             main, beat = acc, acc - base >= 0.02
         else:
             mae, base = scores.loc[best_key, "MAE"], scores.loc["model_base", "MAE"]
@@ -499,11 +628,9 @@ def render_predictor(df, file_key, explain_fn=None):
             st.markdown('<p class="pm-big">' + pl("sent_reg").format(
                 model=html.escape(pl(best_key)), mae=f"{mae:,.2f}", base=f"{base:,.2f}") + "</p>",
                 unsafe_allow_html=True)
-            tiles([
-                (f"{mae:,.2f}", pl("mae_t"), pl("mae_s")),
-                (f"{r2:.2f}", "R²", pl("r2_s").format(p=f"{max(r2, 0):.0%}")),
-                (f"{base:,.2f}", pl("base_t"), pl("base_s")),
-            ])
+            tiles([(f"{mae:,.2f}", pl("mae_t"), pl("mae_s"), None),
+                   (f"{r2:.2f}", "R²", pl("r2_s").format(p=f"{max(r2, 0):.0%}"), r2),
+                   (f"{base:,.2f}", pl("base_t"), pl("base_s"), None)])
             main, beat = r2, r2 > 0.05
         if not beat:
             st.warning(pl("no_beat"))
@@ -515,9 +642,14 @@ def render_predictor(df, file_key, explain_fn=None):
             imp = pd.Series(tree.feature_importances_, index=X.columns).nlargest(8).sort_values()
             imp = imp[imp > 0]
             fig = px.bar(x=imp.values, y=imp.index, orientation="h", text_auto=".2f",
-                         color_discrete_sequence=[COLORS[1]])
-            fig.update_layout(xaxis_title=None, yaxis_title=None)
+                         color=imp.values, color_continuous_scale=["#38BDF8", "#8B5CF6"])
+            fig.update_layout(xaxis_title=None, yaxis_title=None, coloraxis_showscale=False)
             chart(fig, f"pm_imp_{file_key}", height=60 + 34 * len(imp))
+
+        with st.expander(pl("rules")):
+            st.caption(pl("rules_note"))
+            names = [label(c) for c in tree.classes_] if task == "classification" else None
+            st.graphviz_chart(tree_dot(tree, X.columns, names))
 
         with st.expander(pl("compare")):
             results = out["results"].copy()
@@ -539,59 +671,105 @@ def render_predictor(df, file_key, explain_fn=None):
                 fig.update_layout(coloraxis_showscale=False)
                 chart(fig, f"pm_cm_{file_key}", height=300)
 
-        with st.expander(pl("rules")):
-            st.code(export_text(tree, feature_names=list(X.columns)), language=None)
-
     # Step 5: use the model
-    with st.container(border=True):
+    with st.container(border=True, key="pm_card_5"):
         step_title(5, "s5")
-        with st.form(f"pm_form_{file_key}", border=False):
-            boxes = st.columns(min(len(features), 4))
-            inputs = {}
+        st.caption(pl("live"))
+        left, right = st.columns([3, 2], vertical_alignment="center")
+        inputs = {}
+        with left:
+            boxes = st.columns(2)
             for i, col_name in enumerate(features):
                 series = df[col_name].dropna()
-                box = boxes[i % len(boxes)]
-                if pd.api.types.is_numeric_dtype(series) and col_name not in as_category:
-                    inputs[col_name] = box.number_input(str(col_name), value=float(series.median()))
+                box = boxes[i % 2]
+                key = f"pm_in_{file_key}_{i}_{col_name}"
+                numeric = pd.api.types.is_numeric_dtype(series)
+                if numeric and col_name not in as_category and series.nunique() > MAX_SLIDER_VALUES:
+                    inputs[col_name] = box.slider(str(col_name), float(series.min()), float(series.max()),
+                                                  float(series.median()), key=key)
+                elif numeric:
+                    values = ordered_values(series)
+                    inputs[col_name] = box.select_slider(str(col_name), values,
+                                                         value=values[len(values) // 2], key=key)
                 else:
-                    inputs[col_name] = box.selectbox(str(col_name), sorted(series.unique().tolist(), key=str))
-            submitted = st.form_submit_button(pl("predict_btn"), type="primary")
-        if submitted:
-            row = pd.DataFrame([inputs])
-            for col_name in as_category:
-                row[col_name] = row[col_name].astype(str)
-            row = pd.get_dummies(row).astype(float).reindex(columns=X.columns, fill_value=0)
-            value = best_model.predict(row)[0]
-            text = pl("pred_result").format(
-                value=f"{value:,.2f}" if task == "regression" else html.escape(label(value)))
-            hot = ""
-            if out["binary"]:
-                p = best_model.predict_proba(row)[0, list(best_model.classes_).index(out["pos"])]
-                text += pl("pred_proba").format(p=f"{p:.0%}")
-                hot = " hot" if value == out["pos"] else ""
-            st.markdown(f'<div class="pm-box{hot}">{text}</div>', unsafe_allow_html=True)
+                    values = ordered_values(series)
+                    mode_value = series.mode().iloc[0]
+                    inputs[col_name] = box.selectbox(str(col_name), values,
+                                                     index=values.index(mode_value), key=key)
+        row = encode(pd.DataFrame([inputs]), as_category, X.columns)
+        with right:
+            if binary:
+                p = best_model.predict_proba(row)[0, pos_index]
+                st.plotly_chart(gauge(p * 100, pl("proba_of").format(pos=pos_name)), width="stretch",
+                                config={"displaylogo": False, "staticPlot": True}, key=f"pm_gauge_{file_key}")
+            elif task == "classification":
+                value = best_model.predict(row)[0]
+                st.markdown(f'<div class="pm-box">{pl("pred_class").format(value=html.escape(label(value)))}</div>',
+                            unsafe_allow_html=True)
+            else:
+                value = best_model.predict(row)[0]
+                tiles([(f"{value:,.2f}", pl("pred_value"), f"{target}", None)])
 
-        buttons = st.columns(2)
-        if out["binary"]:
+        # Probability map over two features, everything else fixed at the inputs above
+        if task == "regression" or binary:
+            st.markdown(f"**{pl('map') if binary else pl('map_reg')}**")
+            st.caption(pl("map_note"))
+            names = [str(c) for c in features]
+            if len(features) >= 2:
+                pick = st.columns(2)
+                x_name = pick[0].selectbox(pl("map_x"), names, index=0, key=f"pm_mx_{file_key}")
+                y_name = pick[1].selectbox(pl("map_y"), [n for n in names if n != x_name], index=0,
+                                           key=f"pm_my_{file_key}")
+                x_col = features[names.index(x_name)]
+                y_col = features[names.index(y_name)]
+                x_vals, y_vals = axis_values(df[x_col], as_category), axis_values(df[y_col], as_category)
+            else:
+                x_col, y_col = features[0], None
+                x_vals, y_vals = axis_values(df[x_col], as_category), [None]
+            grid = pd.DataFrame([{**inputs, x_col: xv, **({y_col: yv} if y_col is not None else {})}
+                                 for yv in y_vals for xv in x_vals])
+            encoded = encode(grid[features], as_category, X.columns)
+            values = best_model.predict_proba(encoded)[:, pos_index] * 100 if binary else best_model.predict(encoded)
+            matrix = np.array(values).reshape(len(y_vals), len(x_vals))
+            fig = px.imshow(matrix, x=[str(v) for v in x_vals],
+                            y=[str(v) for v in y_vals] if y_col is not None else [""],
+                            color_continuous_scale=["#0F172A", "#2563EB", "#F59E0B", "#EF4444"],
+                            aspect="auto", labels=dict(x=str(x_col), y=str(y_col or ""), color=""),
+                            zmin=0 if binary else None, zmax=100 if binary else None)
+            fig.update_traces(hovertemplate="%{x} · %{y}<br>%{z:.0f}" + ("%" if binary else "") + "<extra></extra>")
+            chart(fig, f"pm_map_{file_key}", height=110 + 34 * len(y_vals))
+
+        if binary:
             ranked = df.loc[X.index].copy()
-            ranked["Probability"] = best_model.predict_proba(X)[:, list(best_model.classes_).index(out["pos"])]
-            ranked = ranked.sort_values("Probability", ascending=False).round({"Probability": 3})
-            buttons[0].download_button(pl("risk_dl"), ranked.to_csv(index=False).encode("utf-8-sig"),
-                                       file_name="prediction_action_list.csv", mime="text/csv",
-                                       key=f"pm_risk_dl_{file_key}", width="stretch")
-        ai_key = f"pm_ai_{file_key}"
-        if explain_fn is not None and buttons[1].button(pl("explain"), key=f"pm_explain_{file_key}",
-                                                         width="stretch"):
-            language = "Arabic" if st.session_state.get("lang") == "ar" else "English"
-            question = (f"Explain these model results in {language} for a business decision maker: "
-                        "which model to trust and why, what the top features mean, the main risks "
-                        "(leakage, small data, correlation vs causation) and one actionable "
-                        "recommendation. Use only the numbers given.")
-            st.session_state[ai_key] = st.write_stream(
-                explain_fn(question, [], summary_text(target, task, out, features, threshold)))
-        elif st.session_state.get(ai_key):
-            st.markdown(st.session_state[ai_key])
+            ranked["Probability"] = best_model.predict_proba(X)[:, pos_index].round(3)
+            ranked = ranked.sort_values("Probability", ascending=False)
+            st.download_button(pl("risk_dl"), ranked.to_csv(index=False).encode("utf-8-sig"),
+                               file_name="prediction_action_list.csv", mime="text/csv",
+                               key=f"pm_risk_dl_{file_key}")
         st.caption(pl("limits"))
+
+        # AI explanation last, so nothing below it flickers while Gemini is writing
+        if explain_fn is not None:
+            ai_key = f"pm_ai_{file_key}"
+            cached = st.session_state.get(ai_key)
+            if cached and cached[0] == signature:
+                st.markdown(cached[1])
+            elif st.button(pl("explain"), key=f"pm_explain_{file_key}"):
+                language = "Arabic" if st.session_state.get("lang") == "ar" else "English"
+                question = (f"Explain these model results in {language} for a business decision maker: "
+                            "which model to trust and why, what the top features mean, the main risks "
+                            "(leakage, small data, correlation vs causation) and one actionable "
+                            "recommendation. Use only the numbers given. Keep it under 200 words.")
+                with st.spinner(pl("explaining")):
+                    pieces = explain_fn(question, [], summary_text(target, task, out, features, threshold))
+                    first = next(pieces, "")
+                text = st.write_stream(_chain(first, pieces))
+                st.session_state[ai_key] = (signature, text)
 
     with progress:
         stepper(5)
+
+
+def _chain(first, rest):
+    yield first
+    yield from rest
