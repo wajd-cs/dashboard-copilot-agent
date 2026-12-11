@@ -31,7 +31,8 @@ MAX_SLIDER_VALUES = 60    # numeric columns with fewer distinct values get a sli
 MAX_MAP_VALUES = 30       # most values shown on one axis of the probability map
 LEAK_CORR = 0.9           # a feature this correlated with a numeric target may be leakage
 TOO_GOOD = 0.98           # a test score above this is suspicious
-COLORS = ["#2563EB", "#8B5CF6", "#38BDF8"]
+COLORS = ["#1D4ED8", "#3B82F6", "#93C5FD"]
+BLUES = ["#0B1220", "#1E3A8A", "#2563EB", "#60A5FA", "#BFDBFE"]
 WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
 LABELS = {
@@ -109,7 +110,8 @@ LABELS = {
         "actual": "الواقع",
         "predicted": "التوقع",
         "rules": "شجرة القرار",
-        "rules_note": "اقرأها من فوق: كل مربع سؤال، السهم اليسار = نعم واليمين = لا، ولون المربع يوضح النتيجة الغالبة.",
+        "rules_note_plain": "اقرأها من فوق: كل مربع سؤال، السهم اليسار = نعم واليمين = لا.",
+        "rules_note": "اقرأها من فوق: كل مربع سؤال، السهم اليسار = نعم واليمين = لا، والمربعات الزرقاء الغامقة نتيجتها {pos}.",
         "s5": "استخدم النموذج",
         "live": "غيّر القيم وشوف التوقع يتغير مباشرة.",
         "pred_value": "التوقع",
@@ -203,7 +205,8 @@ LABELS = {
         "actual": "Actual",
         "predicted": "Predicted",
         "rules": "Decision tree",
-        "rules_note": "Read it from the top: each box is a question, left = yes and right = no, and the color shows the main outcome.",
+        "rules_note_plain": "Read it from the top: each box is a question, left = yes and right = no.",
+        "rules_note": "Read it from the top: each box is a question, left = yes and right = no, and the dark blue boxes end in {pos}.",
         "s5": "Use the model",
         "live": "Change the values and watch the prediction update instantly.",
         "pred_value": "Prediction",
@@ -235,8 +238,8 @@ CSS = """
     100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
 }
 @keyframes pmGlow {
-    0%, 100% { border-color: rgba(239, 68, 68, .35); }
-    50% { border-color: rgba(239, 68, 68, .85); }
+    0%, 100% { border-color: rgba(59, 130, 246, .35); }
+    50% { border-color: rgba(96, 165, 250, .95); }
 }
 [class*="st-key-pm_card"] { animation: pmUp .6s cubic-bezier(.16, 1, .3, 1) both;
     transition: border-color .25s ease, box-shadow .25s ease; }
@@ -256,7 +259,7 @@ CSS = """
 .pm-box { margin-top: 6px; padding: 12px 14px; border-radius: 10px; animation: pmUp .45s ease both;
     background: rgba(37, 99, 235, .12); border: 1px solid rgba(59, 130, 246, .35); }
 .pm-box small { display: block; color: #94a3b8; margin-top: 4px; }
-.pm-box.hot { background: rgba(239, 68, 68, .12); animation: pmUp .45s ease both, pmGlow 2s ease-in-out infinite; }
+.pm-box.hot { background: rgba(37, 99, 235, .22); animation: pmUp .45s ease both, pmGlow 2s ease-in-out infinite; }
 .pm-big { font-size: 1.3rem; line-height: 1.7; margin: 4px 0 14px; animation: pmUp .6s ease both; }
 .pm-big em { font-style: normal; color: #60a5fa; font-weight: 700; }
 .pm-bar { height: 6px; border-radius: 4px; background: rgba(148, 163, 184, .2); margin-top: 10px; overflow: hidden; }
@@ -401,15 +404,23 @@ def summary_text(target, task, out, features, threshold):
             f"Top features (decision tree importance):\n{imp.to_string()}")
 
 
-def tree_dot(tree, columns, class_names):
-    """Graphviz picture of the decision tree, styled for the dark app."""
+def tree_dot(tree, columns, class_names, highlight=None):
+    """Graphviz picture of the decision tree in the app's dark blue style."""
     dot = export_graphviz(tree, out_file=None, feature_names=list(map(str, columns)),
-                          class_names=class_names, filled=True, rounded=True,
+                          class_names=class_names, filled=False, rounded=True,
                           impurity=False, proportion=True, precision=2)
-    dot = dot.replace('color="black"', 'color="#334155"')
-    dot = dot.replace('edge [fontname="helvetica"] ;',
-                      'edge [fontname="helvetica", color="#94a3b8", fontcolor="#cbd5e1"] ;\n'
-                      'bgcolor="transparent";')
+    lines = []
+    for line in dot.splitlines():
+        if line.startswith("node ["):
+            line = ('node [shape=box, style="filled, rounded", color="#3B82F6", fillcolor="#111827", '
+                    'fontcolor="#E2E8F0", fontname="helvetica"] ;')
+        elif line.startswith("edge ["):
+            line = ('edge [fontname="helvetica", color="#64748B", fontcolor="#93C5FD"] ;\n'
+                    'bgcolor="transparent";')
+        elif highlight is not None and f"class = {highlight}" in line and line.endswith("] ;"):
+            line = line[:-3] + ', fillcolor="#1D4ED8"] ;'
+        lines.append(line)
+    dot = "\n".join(lines)
     return dot.replace('headlabel="True"', f'headlabel="{pl("yes")}"') \
               .replace('headlabel="False"', f'headlabel="{pl("no")}"')
 
@@ -463,15 +474,16 @@ def chart(fig, key, height=320):
 
 
 def gauge(value, title):
-    """Probability dial from green (low) to red (high)."""
-    color = "#10B981" if value < 40 else "#F59E0B" if value < 70 else "#EF4444"
+    """Probability dial in the app's blue palette."""
     fig = go.Figure(go.Indicator(
-        mode="gauge+number", value=value, number={"suffix": "%", "font": {"size": 40}},
+        mode="gauge+number", value=value, number={"suffix": "%", "font": {"size": 40, "color": "#60A5FA"}},
         title={"text": title, "font": {"size": 15}},
-        gauge={"axis": {"range": [0, 100]}, "bar": {"color": color, "thickness": 0.3},
-               "steps": [{"range": [0, 40], "color": "rgba(16,185,129,.18)"},
-                         {"range": [40, 70], "color": "rgba(245,158,11,.18)"},
-                         {"range": [70, 100], "color": "rgba(239,68,68,.18)"}]}))
+        gauge={"axis": {"range": [0, 100], "tickcolor": "#64748B"},
+               "bar": {"color": "#3B82F6", "thickness": 0.32},
+               "bgcolor": "rgba(30,41,59,.6)", "borderwidth": 0,
+               "steps": [{"range": [0, 40], "color": "rgba(30,58,138,.25)"},
+                         {"range": [40, 70], "color": "rgba(37,99,235,.25)"},
+                         {"range": [70, 100], "color": "rgba(96,165,250,.25)"}]}))
     fig.update_layout(height=230, margin=dict(l=20, r=20, t=40, b=0))
     return fig
 
@@ -642,14 +654,14 @@ def render_predictor(df, file_key, explain_fn=None):
             imp = pd.Series(tree.feature_importances_, index=X.columns).nlargest(8).sort_values()
             imp = imp[imp > 0]
             fig = px.bar(x=imp.values, y=imp.index, orientation="h", text_auto=".2f",
-                         color=imp.values, color_continuous_scale=["#38BDF8", "#8B5CF6"])
+                         color=imp.values, color_continuous_scale=["#1E40AF", "#60A5FA"])
             fig.update_layout(xaxis_title=None, yaxis_title=None, coloraxis_showscale=False)
             chart(fig, f"pm_imp_{file_key}", height=60 + 34 * len(imp))
 
         with st.expander(pl("rules")):
-            st.caption(pl("rules_note"))
+            st.caption(pl("rules_note").format(pos=pos_name) if binary else pl("rules_note_plain"))
             names = [label(c) for c in tree.classes_] if task == "classification" else None
-            st.graphviz_chart(tree_dot(tree, X.columns, names))
+            st.graphviz_chart(tree_dot(tree, X.columns, names, label(out["pos"]) if binary else None))
 
         with st.expander(pl("compare")):
             results = out["results"].copy()
@@ -733,7 +745,7 @@ def render_predictor(df, file_key, explain_fn=None):
             matrix = np.array(values).reshape(len(y_vals), len(x_vals))
             fig = px.imshow(matrix, x=[str(v) for v in x_vals],
                             y=[str(v) for v in y_vals] if y_col is not None else [""],
-                            color_continuous_scale=["#0F172A", "#2563EB", "#F59E0B", "#EF4444"],
+                            color_continuous_scale=BLUES,
                             aspect="auto", labels=dict(x=str(x_col), y=str(y_col or ""), color=""),
                             zmin=0 if binary else None, zmax=100 if binary else None)
             fig.update_traces(hovertemplate="%{x} · %{y}<br>%{z:.0f}" + ("%" if binary else "") + "<extra></extra>")
